@@ -4,7 +4,7 @@
 
 > *声明：本项目为非官方开源社区工具，与 Bitwarden Inc. 无任何隶属或授权关系。*
 
-手表端**仅同步并展示 TOTP 验证码**（R8 正式安装包仅约 **3 MB**，冷启动约 **0.5 秒**），不保存明文密码与笔记，支持表盘 **Wear OS Tile 快捷卡片**、顶部一键刷新、默认前 10 条折叠展示与 100% 离线算码。
+手表端**仅同步并展示 TOTP 验证码**（R8 正式安装包仅约 **3 MB**，冷启动约 **0.5 秒**），不保存明文密码与笔记，支持表盘 **Wear OS Tile 快捷卡片**、顶部下拉刷新、详情页原生侧滑返回动画、默认前 10 条折叠展示与 100% 离线算码。
 
 ---
 
@@ -23,7 +23,7 @@
   - 支持 Vaultwarden 内部 6 位 TOTP 二步验证（`twoFactorProvider=0`）与 PBKDF2-SHA256 / Argon2id 主密钥派生。
 - **配对后手表完全独立**：
   - 手机端在内存中解出 64 字节 `UserKey` 后通过 Wear OS 蓝牙 Data Layer 仅发送 `{serverUrl, refreshToken, userKey, deviceIdentifier, clientId}`，**主密码不落盘、不发给手表**。配对完成后手机端即可关闭或卸载。
-  - 手表通过蓝牙代理（无需常开手表 Wi-Fi）或 Wi-Fi 独立调用 `refresh_token` 与 `/api/sync` 同步；列表最顶部提供一键刷新，并附带每天 1 次 WorkManager 后台静默同步。
+  - 手表通过蓝牙代理（无需常开手表 Wi-Fi）或 Wi-Fi 独立调用 `refresh_token` 与 `/api/sync` 同步；列表划至顶部继续下拉即可刷新，并附带每天 1 次 WorkManager 后台静默同步。
 - **极速、省电、防偷窥**：
   - 全链路 R8 精简优化，手表端剥离 BouncyCastle 与冗余图标库，APK 体积仅约 **3 MB**，Keystore 解密与 WorkManager 全异步初始化，列表 60fps 流畅滚动。
   - 凭证与 TOTP 缓存经由手表 **Android Keystore（AES-256-GCM）** 硬件加密存储；解锁跟随 Wear OS 离腕锁屏。

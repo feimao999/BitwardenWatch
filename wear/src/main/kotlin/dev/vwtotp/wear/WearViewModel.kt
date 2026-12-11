@@ -19,7 +19,7 @@ data class WearUiState(
     val accounts: List<TotpAccount> = emptyList(),
     val pinnedIds: Set<String> = emptySet(),
     val lastSyncEpochMs: Long = 0L,
-    val selectedAccountId: String? = null,
+    val pendingOpenAccountId: String? = null,
     val showAll: Boolean = false,
     val isSyncing: Boolean = false,
     val statusError: String? = null,
@@ -55,8 +55,8 @@ class WearViewModel(application: Application) : AndroidViewModel(application) {
             }
             val sorted = cache.sortedAccounts()
             _uiState.update { prev ->
-                val targetId = selectAccountId ?: prev.selectedAccountId
-                val validSelected = targetId?.takeIf { id -> sorted.any { it.id == id } }
+                val targetId = selectAccountId ?: prev.pendingOpenAccountId
+                val validPending = targetId?.takeIf { id -> sorted.any { it.id == id } }
                 prev.copy(
                     isInitializing = false,
                     isPaired = creds != null,
@@ -64,23 +64,23 @@ class WearViewModel(application: Application) : AndroidViewModel(application) {
                     accounts = sorted,
                     pinnedIds = cache.pinnedIds,
                     lastSyncEpochMs = cache.lastSyncEpochMs,
-                    selectedAccountId = validSelected,
+                    pendingOpenAccountId = validPending,
                 )
             }
         }
     }
 
-    fun openAccount(accountId: String?) {
-        if (accountId == null) {
-            _uiState.update { it.copy(selectedAccountId = null) }
-            return
-        }
+    fun requestOpenAccount(accountId: String) {
         val current = _uiState.value
         if (!current.isInitializing && current.accounts.any { it.id == accountId }) {
-            _uiState.update { it.copy(selectedAccountId = accountId) }
+            _uiState.update { it.copy(pendingOpenAccountId = accountId) }
         } else {
             reloadFromStoreAsync(selectAccountId = accountId)
         }
+    }
+
+    fun consumePendingOpenAccount() {
+        _uiState.update { it.copy(pendingOpenAccountId = null) }
     }
 
     fun toggleShowAll() {

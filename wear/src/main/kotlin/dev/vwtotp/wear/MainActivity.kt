@@ -1,22 +1,15 @@
 package dev.vwtotp.wear
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -37,7 +30,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,7 +66,6 @@ import androidx.wear.compose.foundation.lazy.ScalingLazyColumn
 import androidx.wear.compose.foundation.lazy.ScalingLazyListState
 import androidx.wear.compose.foundation.lazy.items
 import androidx.wear.compose.foundation.lazy.rememberScalingLazyListState
-import androidx.wear.compose.foundation.rememberSwipeToDismissBoxState
 import androidx.wear.compose.material3.AppScaffold
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
@@ -85,14 +76,15 @@ import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.OutlinedButton
 import androidx.wear.compose.material3.ScreenScaffold
-import androidx.wear.compose.material3.SwipeToDismissBox
 import androidx.wear.compose.material3.Text
+import androidx.wear.compose.navigation.SwipeDismissableNavHost
+import androidx.wear.compose.navigation.composable
+import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
 import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import dev.vwtotp.core.TotpAccount
 import dev.vwtotp.core.TotpGenerator
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -101,6 +93,11 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 private const val DEFAULT_VISIBLE_LIMIT = 10
+private const val ROUTE_LIST = "list"
+private const val ROUTE_DETAIL = "detail/{accountId}"
+private const val ROUTE_UNPAIR = "unpair"
+
+private fun detailRoute(accountId: String): String = "detail/${Uri.encode(accountId)}"
 
 class MainActivity : ComponentActivity() {
     private val viewModel: WearViewModel by viewModels()
@@ -124,7 +121,7 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: Intent?) {
         val accountId = intent?.getStringExtra(EXTRA_ACCOUNT_ID)
         if (!accountId.isNullOrBlank()) {
-            viewModel.openAccount(accountId)
+            viewModel.requestOpenAccount(accountId)
         }
     }
 
@@ -136,16 +133,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun WearTotpRoot(viewModel: WearViewModel) {
     val state by viewModel.uiState.collectAsState()
-    var showUnpairConfirm by remember { mutableStateOf(false) }
     val listState = rememberScalingLazyListState(initialCenterItemIndex = 0)
-    var lastViewedAccount by remember { mutableStateOf<TotpAccount?>(null) }
-
-    val selectedAccount = remember(state.accounts, state.selectedAccountId) {
-        state.selectedAccountId?.let { id -> state.accounts.firstOrNull { it.id == id } }
-    }
-    if (selectedAccount != null) {
-        lastViewedAccount = selectedAccount
-    }
 
     AppScaffold {
         when {
@@ -160,99 +148,77 @@ private fun WearTotpRoot(viewModel: WearViewModel) {
 
             !state.isPaired -> UnpairedScreen()
 
-            showUnpairConfirm -> UnpairConfirmScreen(
-                onCancel = { showUnpairConfirm = false },
-                onConfirm = {
-                    showUnpairConfirm = false
-                    viewModel.unpair()
-                },
-            )
-
             else -> {
-                var predictiveBackProgress by remember { mutableFloatStateOf(0f) }
-                var dismissedBySwipe by remember { mutableStateOf(false) }
+                val navController = rememberSwipeDismissableNavController()
 
-                LaunchedEffect(selectedAccount?.id) {
-                    if (selectedAccount != null) dismissedBySwipe = false
-                }
-
-                // Live 1:1 finger-tracking animation when Wear OS 5 system edge-back gesture is used
-                PredictiveBackHandler(enabled = selectedAccount != null) { progressFlow ->
-                    try {
-                        progressFlow.collect { backEvent ->
-                            predictiveBackProgress = backEvent.progress.coerceIn(0f, 1f)
+                LaunchedEffect(state.pendingOpenAccountId, state.accounts) {
+                    val targetId = state.pendingOpenAccountId ?: return@LaunchedEffect
+                    if (state.accounts.any { it.id == targetId }) {
+                        viewModel.consumePendingOpenAccount()
+                        navController.navigate(detailRoute(targetId)) {
+                            popUpTo(ROUTE_LIST) { inclusive = false }
+                            launchSingleTop = true
                         }
-                        predictiveBackProgress = 0f
-                        viewModel.openAccount(null)
-                    } catch (_: CancellationException) {
-                        predictiveBackProgress = 0f
                     }
                 }
 
-                Box(modifier = Modifier.fillMaxSize()) {
-                    // Always keep list rendered underneath so swipe-to-dismiss reveals it natively
-                    AccountListScreen(
-                        state = state,
-                        listState = listState,
-                        onSelectAccount = { viewModel.openAccount(it.id) },
-                        onSyncNow = viewModel::syncNow,
-                        onToggleShowAll = viewModel::toggleShowAll,
-                        onRequestUnpair = { showUnpairConfirm = true },
-                    )
-
-                    AnimatedVisibility(
-                        visible = selectedAccount != null,
-                        enter = fadeIn(tween(160)) + scaleIn(initialScale = 0.90f, animationSpec = tween(220)),
-                        exit = if (dismissedBySwipe) {
-                            ExitTransition.None
-                        } else {
-                            slideOutHorizontally(tween(220)) { (it * 0.85f).roundToInt() } +
-                                scaleOut(targetScale = 0.88f, animationSpec = tween(220)) +
-                                fadeOut(tween(180))
-                        },
-                    ) {
-                        val account = selectedAccount ?: lastViewedAccount ?: return@AnimatedVisibility
-                        val swipeState = rememberSwipeToDismissBoxState()
-
-                        SwipeToDismissBox(
-                            state = swipeState,
-                            onDismissed = {
-                                dismissedBySwipe = true
-                                viewModel.openAccount(null)
-                            },
-                            backgroundKey = "list_bg",
-                            contentKey = account.id,
-                            userSwipeEnabled = true,
-                        ) { isBackground ->
-                            if (isBackground) {
-                                // Transparent layer lets the live AccountListScreen underneath shine through
-                                Box(modifier = Modifier.fillMaxSize())
-                            } else {
-                                val p = predictiveBackProgress
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .graphicsLayer {
-                                            if (p > 0f) {
-                                                val scale = 1f - 0.14f * p
-                                                scaleX = scale
-                                                scaleY = scale
-                                                translationX = size.width * 0.45f * p
-                                                alpha = 1f - 0.35f * p
-                                                clip = true
-                                                shape = CircleShape
-                                            }
-                                        },
-                                ) {
-                                    TotpDetailScreen(
-                                        account = account,
-                                        isPinned = account.id in state.pinnedIds,
-                                        onTogglePin = { viewModel.togglePin(account.id) },
-                                        onBack = { viewModel.openAccount(null) },
-                                    )
+                SwipeDismissableNavHost(
+                    navController = navController,
+                    startDestination = ROUTE_LIST,
+                ) {
+                    composable(ROUTE_LIST) {
+                        AccountListScreen(
+                            state = state,
+                            listState = listState,
+                            onSelectAccount = { account ->
+                                if (navController.currentDestination?.route == ROUTE_LIST) {
+                                    navController.navigate(detailRoute(account.id)) {
+                                        launchSingleTop = true
+                                    }
                                 }
-                            }
+                            },
+                            onSyncNow = viewModel::syncNow,
+                            onToggleShowAll = viewModel::toggleShowAll,
+                            onRequestUnpair = {
+                                if (navController.currentDestination?.route == ROUTE_LIST) {
+                                    navController.navigate(ROUTE_UNPAIR) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                        )
+                    }
+
+                    composable(ROUTE_DETAIL) { backStackEntry ->
+                        val encodedId = backStackEntry.arguments?.getString("accountId").orEmpty()
+                        val accountId = remember(encodedId) { Uri.decode(encodedId) }
+                        val account = remember(state.accounts, accountId) {
+                            state.accounts.firstOrNull { it.id == accountId }
                         }
+                        if (account != null) {
+                            TotpDetailScreen(
+                                account = account,
+                                isPinned = account.id in state.pinnedIds,
+                                onTogglePin = { viewModel.togglePin(account.id) },
+                                onBack = { navController.popBackStack() },
+                            )
+                        } else {
+                            LaunchedEffect(accountId) {
+                                navController.popBackStack()
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black),
+                            )
+                        }
+                    }
+
+                    composable(ROUTE_UNPAIR) {
+                        UnpairConfirmScreen(
+                            onCancel = { navController.popBackStack() },
+                            onConfirm = { viewModel.unpair() },
+                        )
                     }
                 }
             }

@@ -91,7 +91,7 @@ class LoopbackCallbackServer {
                         <body>
                           <div>
                             <h2>✅ Authentik 授权已接收</h2>
-                            <p>正在自动返回「VW 手表配对」继续二步验证...</p>
+                            <p>正在自动返回「BitwardenWatch 配对」继续二步验证...</p>
                             <a class="btn" href="${WearPaths.APP_RETURN_URI}">立即返回 App</a>
                           </div>
                           <script>

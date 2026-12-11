@@ -266,7 +266,7 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
             }
             val result = withContext(Dispatchers.Default) {
                 runCatching {
-                    val masterKey = BitwardenCrypto.deriveMasterKey(
+                    val masterKey = MasterKeyKdf.deriveMasterKey(
                         password = password,
                         email = email,
                         kdf = token.kdf,

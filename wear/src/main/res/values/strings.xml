@@ -1,4 +1,4 @@
 <resources>
-    <string name="tile_label">VW TOTP 快捷码</string>
-    <string name="tile_description">快速打开置顶或收藏的 Vaultwarden 验证码</string>
+    <string name="tile_label">BitwardenWatch</string>
+    <string name="tile_description">快速打开置顶或收藏的 BitwardenWatch 验证码</string>
 </resources>

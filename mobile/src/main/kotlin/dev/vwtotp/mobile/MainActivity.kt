@@ -20,12 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -47,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -101,7 +96,7 @@ private fun PairingScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text(
-                text = "Vaultwarden 手表配对工具",
+                text = "BitwardenWatch 手表配对工具",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
             )
@@ -128,7 +123,7 @@ private fun PairingScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.weight(1f),
                     ) {
-                        Icon(Icons.Default.Watch, contentDescription = null)
+                        Icon(painterResource(R.drawable.ic_watch), contentDescription = null)
                         Text(
                             text = if (state.connectedWatchNames.isEmpty()) {
                                 "未检测到已连接 Wear OS 手表"
@@ -139,7 +134,7 @@ private fun PairingScreen(
                         )
                     }
                     IconButton(onClick = { viewModel.refreshConnectedWatches() }) {
-                        Icon(Icons.Default.Refresh, contentDescription = "刷新手表连接")
+                        Icon(painterResource(R.drawable.ic_refresh), contentDescription = "刷新手表连接")
                     }
                 }
             }
@@ -229,7 +224,9 @@ private fun PairingScreen(
                         trailingIcon = {
                             IconButton(onClick = { showPassword = !showPassword }) {
                                 Icon(
-                                    imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    painter = painterResource(
+                                        if (showPassword) R.drawable.ic_visibility_off else R.drawable.ic_visibility,
+                                    ),
                                     contentDescription = "显示/隐藏密码",
                                 )
                             }
@@ -272,7 +269,7 @@ private fun PairingScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Default.CheckCircle,
+                                painter = painterResource(R.drawable.ic_check_circle),
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.size(48.dp),

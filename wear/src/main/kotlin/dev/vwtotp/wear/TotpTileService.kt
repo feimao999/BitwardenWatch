@@ -62,7 +62,7 @@ class TotpTileService : TileService() {
 
         contentColumn.addContent(
             LayoutElementBuilders.Text.Builder()
-                .setText("VW TOTP")
+                .setText("BitwardenWatch")
                 .setFontStyle(
                     LayoutElementBuilders.FontStyle.Builder()
                         .setSize(sp(13f))
@@ -78,7 +78,7 @@ class TotpTileService : TileService() {
         if (accounts.isEmpty()) {
             contentColumn.addContent(
                 buildActionPill(
-                    label = "打开 VW TOTP",
+                    label = "打开 BitwardenWatch",
                     accountId = null,
                     bgColor = 0xFF1E3A8A.toInt(),
                 ),

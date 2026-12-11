@@ -23,13 +23,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.PushPin
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Shield
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -46,6 +39,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -67,7 +61,7 @@ import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.OutlinedButton
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.Text
-import coil.compose.SubcomposeAsyncImage
+import coil.compose.AsyncImage
 import coil.request.CachePolicy
 import coil.request.ImageRequest
 import dev.vwtotp.core.TotpAccount
@@ -76,6 +70,8 @@ import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+private const val DEFAULT_VISIBLE_LIMIT = 10
 
 class MainActivity : ComponentActivity() {
     private val viewModel: WearViewModel by viewModels()
@@ -115,6 +111,15 @@ private fun WearTotpRoot(viewModel: WearViewModel) {
 
     AppScaffold {
         when {
+            state.isInitializing -> Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(28.dp))
+            }
+
             !state.isPaired -> UnpairedScreen()
 
             showUnpairConfirm -> UnpairConfirmScreen(
@@ -144,6 +149,7 @@ private fun WearTotpRoot(viewModel: WearViewModel) {
                 state = state,
                 onSelectAccount = { viewModel.openAccount(it.id) },
                 onSyncNow = viewModel::syncNow,
+                onToggleShowAll = viewModel::toggleShowAll,
                 onRequestUnpair = { showUnpairConfirm = true },
             )
         }
@@ -164,7 +170,7 @@ private fun UnpairedScreen() {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
-                imageVector = Icons.Default.Shield,
+                painter = painterResource(R.drawable.ic_shield),
                 contentDescription = null,
                 tint = Color(0xFF60A5FA),
                 modifier = Modifier.size(32.dp),
@@ -177,7 +183,7 @@ private fun UnpairedScreen() {
                 textAlign = TextAlign.Center,
             )
             Text(
-                text = "请在手机打开「VW 手表配对」完成 Authentik 登录，配对成功后会自动同步 TOTP。",
+                text = "请在手机打开「BitwardenWatch 配对」完成登录，配对后会自动同步。",
                 fontSize = 12.sp,
                 color = Color(0xFFA1A1AA),
                 textAlign = TextAlign.Center,
@@ -191,9 +197,18 @@ private fun AccountListScreen(
     state: WearUiState,
     onSelectAccount: (TotpAccount) -> Unit,
     onSyncNow: () -> Unit,
+    onToggleShowAll: () -> Unit,
     onRequestUnpair: () -> Unit,
 ) {
-    val listState = rememberScalingLazyListState()
+    val listState = rememberScalingLazyListState(initialCenterItemIndex = 1)
+    val visibleAccounts = remember(state.accounts, state.showAll) {
+        if (state.showAll || state.accounts.size <= DEFAULT_VISIBLE_LIMIT) {
+            state.accounts
+        } else {
+            state.accounts.take(DEFAULT_VISIBLE_LIMIT)
+        }
+    }
+    val hasOverflow = state.accounts.size > DEFAULT_VISIBLE_LIMIT
 
     ScreenScaffold(scrollState = listState) {
         ScalingLazyColumn(
@@ -201,28 +216,51 @@ private fun AccountListScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black),
-            contentPadding = PaddingValues(top = 28.dp, bottom = 36.dp, start = 10.dp, end = 10.dp),
+            contentPadding = PaddingValues(top = 24.dp, bottom = 36.dp, start = 10.dp, end = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            item(key = "header") {
+            // Top refresh action right at the top of the list (scroll up to top -> tap to sync)
+            item(key = "top_refresh") {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = "VW TOTP",
-                        fontSize = 15.sp,
+                        text = "BitwardenWatch",
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFF93C5FD),
                     )
-                    if (state.lastSyncEpochMs > 0L) {
-                        Text(
-                            text = "同步于 ${formatSyncTime(state.lastSyncEpochMs)}",
-                            fontSize = 11.sp,
-                            color = Color(0xFF71717A),
-                        )
+                    CompactButton(
+                        onClick = onSyncNow,
+                        enabled = !state.isSyncing,
+                        colors = ButtonDefaults.filledTonalButtonColors(),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp),
+                        ) {
+                            if (state.isSyncing) {
+                                CircularProgressIndicator(modifier = Modifier.size(13.dp))
+                                Text("同步中...", fontSize = 11.sp)
+                            } else {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_refresh),
+                                    contentDescription = "刷新同步",
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = if (state.lastSyncEpochMs > 0L) {
+                                        "刷新 · ${formatSyncTime(state.lastSyncEpochMs)}"
+                                    } else {
+                                        "刷新同步"
+                                    },
+                                    fontSize = 11.sp,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -241,10 +279,10 @@ private fun AccountListScreen(
                 }
             }
 
-            if (state.accounts.isEmpty()) {
+            if (visibleAccounts.isEmpty()) {
                 item(key = "empty") {
                     Text(
-                        text = if (state.isSyncing) "正在同步..." else "暂无 TOTP 条目，请点击下方同步",
+                        text = if (state.isSyncing) "正在同步..." else "暂无 TOTP 条目，请点击顶部刷新",
                         fontSize = 12.sp,
                         color = Color(0xFFA1A1AA),
                         textAlign = TextAlign.Center,
@@ -254,7 +292,7 @@ private fun AccountListScreen(
                     )
                 }
             } else {
-                items(state.accounts, key = { it.id }) { account ->
+                items(visibleAccounts, key = { it.id }) { account ->
                     AccountListRow(
                         account = account,
                         isPinned = account.id in state.pinnedIds,
@@ -263,26 +301,34 @@ private fun AccountListScreen(
                 }
             }
 
-            item(key = "sync_btn") {
-                Spacer(Modifier.height(4.dp))
-                Button(
-                    onClick = onSyncNow,
-                    enabled = !state.isSyncing,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
+            if (hasOverflow) {
+                item(key = "toggle_all") {
+                    Button(
+                        onClick = onToggleShowAll,
                         modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.filledTonalButtonColors(),
                     ) {
-                        if (state.isSyncing) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("正在同步...")
-                        } else {
-                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("立即同步")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Icon(
+                                painter = painterResource(
+                                    if (state.showAll) R.drawable.ic_expand_less else R.drawable.ic_expand_more,
+                                ),
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = if (state.showAll) {
+                                    "收起（仅显示前 $DEFAULT_VISIBLE_LIMIT 个）"
+                                } else {
+                                    "显示全部（共 ${state.accounts.size} 个）"
+                                },
+                                fontSize = 12.sp,
+                            )
                         }
                     }
                 }
@@ -298,7 +344,11 @@ private fun AccountListScreen(
                         horizontalArrangement = Arrangement.Center,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(
+                            painter = painterResource(R.drawable.ic_delete),
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                        )
                         Spacer(Modifier.width(6.dp))
                         Text("解绑账号", fontSize = 12.sp)
                     }
@@ -351,7 +401,7 @@ private fun AccountListRow(
             if (isPinned) {
                 Spacer(Modifier.width(4.dp))
                 Icon(
-                    imageVector = Icons.Default.PushPin,
+                    painter = painterResource(R.drawable.ic_pin_filled),
                     contentDescription = "已置顶",
                     tint = Color(0xFF60A5FA),
                     modifier = Modifier.size(14.dp),
@@ -359,7 +409,7 @@ private fun AccountListRow(
             } else if (account.favorite) {
                 Spacer(Modifier.width(4.dp))
                 Icon(
-                    imageVector = Icons.Default.Star,
+                    painter = painterResource(R.drawable.ic_star),
                     contentDescription = "收藏",
                     tint = Color(0xFFFBBF24),
                     modifier = Modifier.size(14.dp),
@@ -411,7 +461,6 @@ private fun TotpDetailScreen(
             .background(Color.Black),
         contentAlignment = Alignment.Center,
     ) {
-        // Perimeter countdown progress ring along the round watch edge
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -502,7 +551,9 @@ private fun TotpDetailScreen(
                     },
                 ) {
                     Icon(
-                        imageVector = if (isPinned) Icons.Default.PushPin else Icons.Outlined.PushPin,
+                        painter = painterResource(
+                            if (isPinned) R.drawable.ic_pin_filled else R.drawable.ic_pin_outlined,
+                        ),
                         contentDescription = if (isPinned) "取消置顶" else "置顶",
                         modifier = Modifier.size(16.dp),
                     )
@@ -561,6 +612,10 @@ private fun UnpairConfirmScreen(
     }
 }
 
+/**
+ * Lightweight zero-subcomposition avatar for smooth 60fps Wear OS scrolling.
+ * Renders colored monogram underneath and overlays a small 64px disk-cached favicon when loaded.
+ */
 @Composable
 private fun SiteAvatar(
     name: String,
@@ -569,52 +624,46 @@ private fun SiteAvatar(
 ) {
     val bgColor = remember(name) { Color(avatarColorFor(name)) }
     val initial = remember(name) { name.trim().take(1).uppercase().ifEmpty { "?" } }
+    var imageLoaded by remember(iconUrl) { mutableStateOf(false) }
 
-    if (iconUrl.isNullOrBlank()) {
-        MonogramCircle(initial = initial, bgColor = bgColor, size = size)
-    } else {
-        val context = LocalContext.current
-        val request = remember(iconUrl) {
-            ImageRequest.Builder(context)
-                .data(iconUrl)
-                .diskCachePolicy(CachePolicy.ENABLED)
-                .memoryCachePolicy(CachePolicy.ENABLED)
-                .crossfade(false)
-                .build()
-        }
-        SubcomposeAsyncImage(
-            model = request,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .size(size)
-                .clip(CircleShape)
-                .background(Color.White),
-            loading = { MonogramCircle(initial = initial, bgColor = bgColor, size = size) },
-            error = { MonogramCircle(initial = initial, bgColor = bgColor, size = size) },
-        )
-    }
-}
-
-@Composable
-private fun MonogramCircle(initial: String, bgColor: Color, size: Dp) {
     Box(
         modifier = Modifier
             .size(size)
             .clip(CircleShape)
-            .background(bgColor),
+            .background(if (imageLoaded) Color.White else bgColor),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = initial,
-            fontSize = (size.value * 0.48f).sp,
-            fontWeight = FontWeight.Bold,
-            color = Color.White,
-        )
+        if (!imageLoaded) {
+            Text(
+                text = initial,
+                fontSize = (size.value * 0.48f).sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+            )
+        }
+        if (!iconUrl.isNullOrBlank()) {
+            val context = LocalContext.current
+            val request = remember(iconUrl) {
+                ImageRequest.Builder(context)
+                    .data(iconUrl)
+                    .size(64, 64)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .crossfade(false)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                onSuccess = { imageLoaded = true },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
     }
 }
 
 private fun formatSyncTime(epochMs: Long): String {
-    val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+    val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
     return fmt.format(Date(epochMs))
 }

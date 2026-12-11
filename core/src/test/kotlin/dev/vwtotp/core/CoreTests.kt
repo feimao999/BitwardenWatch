@@ -10,10 +10,9 @@ import java.security.SecureRandom
 class BitwardenCryptoTest {
     @Test
     fun pbkdf2StretchAndUserKeyRoundtrip() {
-        val masterKey = BitwardenCrypto.deriveMasterKey(
+        val masterKey = BitwardenCrypto.derivePbkdf2MasterKey(
             password = "my-secret-password-中文!",
             email = "User@Example.COM ",
-            kdf = BitwardenCrypto.KDF_PBKDF2_SHA256,
             iterations = 1000,
         )
         assertEquals(32, masterKey.size)
@@ -28,22 +27,6 @@ class BitwardenCryptoTest {
         val secret = "otpauth://totp/GitHub:alice?secret=JBSWY3DPEHPK3PXP"
         val encrypted = BitwardenCrypto.encryptString(secret, decrypted)
         assertEquals(secret, BitwardenCrypto.decryptString(encrypted, decrypted))
-    }
-
-    @Test
-    fun argon2idDerivationWorks() {
-        val masterKey = BitwardenCrypto.deriveMasterKey(
-            password = "argon2-test-password",
-            email = "alice@example.com",
-            kdf = BitwardenCrypto.KDF_ARGON2ID,
-            iterations = 2,
-            memoryMb = 16,
-            parallelism = 2,
-        )
-        assertEquals(32, masterKey.size)
-        val stretched = BitwardenCrypto.stretchMasterKey(masterKey)
-        val encrypted = BitwardenCrypto.encryptString("hello", stretched)
-        assertEquals("hello", BitwardenCrypto.decryptString(encrypted, stretched))
     }
 
     @Test

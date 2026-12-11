@@ -95,10 +95,9 @@ class WearKeystoreAndSyncTest {
         val token = (secondRes as TokenResult.Success).token
 
         // Step 3: Derive MasterKey & unwrap UserKey
-        val masterKey = BitwardenCrypto.deriveMasterKey(
+        val masterKey = BitwardenCrypto.derivePbkdf2MasterKey(
             password = masterPass,
             email = email,
-            kdf = token.kdf,
             iterations = token.kdfIterations,
         )
         val stretched = BitwardenCrypto.stretchMasterKey(masterKey)

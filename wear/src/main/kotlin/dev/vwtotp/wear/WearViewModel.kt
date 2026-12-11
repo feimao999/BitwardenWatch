@@ -4,19 +4,23 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.vwtotp.core.TotpAccount
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class WearUiState(
+    val isInitializing: Boolean = true,
     val isPaired: Boolean = false,
     val email: String = "",
     val accounts: List<TotpAccount> = emptyList(),
     val pinnedIds: Set<String> = emptySet(),
     val lastSyncEpochMs: Long = 0L,
     val selectedAccountId: String? = null,
+    val showAll: Boolean = false,
     val isSyncing: Boolean = false,
     val statusError: String? = null,
 )
@@ -26,32 +30,43 @@ class WearViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(WearUiState())
     val uiState: StateFlow<WearUiState> = _uiState.asStateFlow()
 
+    @Volatile
+    private var dailySyncScheduled = false
+
     init {
-        reloadFromStore()
+        reloadFromStoreAsync()
         viewModelScope.launch {
-            VaultStoreEvents.version.collect {
-                reloadFromStore()
+            VaultStoreEvents.version.collect { version ->
+                if (version > 0L) reloadFromStoreAsync()
             }
         }
     }
 
-    fun reloadFromStore() {
-        val creds = store.loadCredentials()
-        val cache = store.loadCache()
-        if (creds != null) {
-            VaultSyncRepository.scheduleDailySync(getApplication())
-        }
-        _uiState.update { prev ->
+    fun reloadFromStoreAsync(selectAccountId: String? = null) {
+        viewModelScope.launch {
+            val (creds, cache) = withContext(Dispatchers.IO) {
+                val c = store.loadCredentials()
+                val v = store.loadCache()
+                if (c != null && !dailySyncScheduled) {
+                    dailySyncScheduled = true
+                    VaultSyncRepository.scheduleDailySync(getApplication())
+                }
+                c to v
+            }
             val sorted = cache.sortedAccounts()
-            val validSelected = prev.selectedAccountId?.takeIf { id -> sorted.any { it.id == id } }
-            prev.copy(
-                isPaired = creds != null,
-                email = creds?.email.orEmpty(),
-                accounts = sorted,
-                pinnedIds = cache.pinnedIds,
-                lastSyncEpochMs = cache.lastSyncEpochMs,
-                selectedAccountId = validSelected,
-            )
+            _uiState.update { prev ->
+                val targetId = selectAccountId ?: prev.selectedAccountId
+                val validSelected = targetId?.takeIf { id -> sorted.any { it.id == id } }
+                prev.copy(
+                    isInitializing = false,
+                    isPaired = creds != null,
+                    email = creds?.email.orEmpty(),
+                    accounts = sorted,
+                    pinnedIds = cache.pinnedIds,
+                    lastSyncEpochMs = cache.lastSyncEpochMs,
+                    selectedAccountId = validSelected,
+                )
+            }
         }
     }
 
@@ -60,21 +75,31 @@ class WearViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(selectedAccountId = null) }
             return
         }
-        reloadFromStore()
-        _uiState.update { state ->
-            val exists = state.accounts.any { it.id == accountId }
-            state.copy(selectedAccountId = if (exists) accountId else null)
+        val current = _uiState.value
+        if (!current.isInitializing && current.accounts.any { it.id == accountId }) {
+            _uiState.update { it.copy(selectedAccountId = accountId) }
+        } else {
+            reloadFromStoreAsync(selectAccountId = accountId)
         }
     }
 
+    fun toggleShowAll() {
+        _uiState.update { it.copy(showAll = !it.showAll) }
+    }
+
     fun togglePin(accountId: String) {
-        val updated = store.togglePin(accountId)
-        VaultSyncRepository.requestTileUpdate(getApplication())
-        _uiState.update {
-            it.copy(
-                accounts = updated.sortedAccounts(),
-                pinnedIds = updated.pinnedIds,
-            )
+        viewModelScope.launch {
+            val updated = withContext(Dispatchers.IO) {
+                store.togglePin(accountId).also {
+                    VaultSyncRepository.requestTileUpdate(getApplication())
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    accounts = updated.sortedAccounts(),
+                    pinnedIds = updated.pinnedIds,
+                )
+            }
         }
     }
 
@@ -84,7 +109,7 @@ class WearViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(isSyncing = true, statusError = null) }
             when (val res = VaultSyncRepository.syncNow(getApplication())) {
                 is SyncResult.Success -> {
-                    reloadFromStore()
+                    reloadFromStoreAsync()
                     _uiState.update { it.copy(isSyncing = false, statusError = null) }
                 }
                 is SyncResult.Failure -> {
@@ -95,11 +120,16 @@ class WearViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun unpair() {
-        VaultSyncRepository.cancelDailySync(getApplication())
-        store.clearAll()
-        VaultSyncRepository.requestTileUpdate(getApplication())
-        _uiState.update {
-            WearUiState(isPaired = false)
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                dailySyncScheduled = false
+                VaultSyncRepository.cancelDailySync(getApplication())
+                store.clearAll()
+                VaultSyncRepository.requestTileUpdate(getApplication())
+            }
+            _uiState.update {
+                WearUiState(isInitializing = false, isPaired = false)
+            }
         }
     }
 }

@@ -72,6 +72,7 @@ private data class CipherDto(
     val name: String? = null,
     val favorite: Boolean = false,
     val deletedDate: String? = null,
+    val archivedDate: String? = null,
     val login: LoginDto? = null,
 )
 
@@ -265,7 +266,8 @@ class VaultwardenClient(
 
         try {
             for (cipher in sync.ciphers) {
-                if (cipher.deletedDate != null) continue
+                if (!cipher.deletedDate.isNullOrBlank()) continue
+                if (!cipher.archivedDate.isNullOrBlank()) continue
                 val encTotp = cipher.login?.totp?.takeIf { it.isNotBlank() } ?: continue
 
                 val baseKey = if (cipher.organizationId == null) {

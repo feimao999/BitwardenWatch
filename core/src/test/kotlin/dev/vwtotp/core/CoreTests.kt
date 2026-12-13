@@ -158,6 +158,13 @@ class VaultwardenSyncParsingTest {
               "login": {"totp": "${enc("JBSWY3DPEHPK3PXP")}"}
             },
             {
+              "id": "c4b-archived",
+              "organizationId": null,
+              "name": "${enc("Archived")}",
+              "archivedDate": "2026-04-01T00:00:00Z",
+              "login": {"totp": "${enc("JBSWY3DPEHPK3PXP")}"}
+            },
+            {
               "id": "c5-androidapp-uri",
               "organizationId": null,
               "name": "${enc("AppOnly")}",

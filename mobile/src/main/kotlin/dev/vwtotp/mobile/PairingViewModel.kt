@@ -34,8 +34,8 @@ sealed interface PairingStep {
     data object WaitingForBrowser : PairingStep
     data class TwoFactorInput(val providers: List<Int>) : PairingStep
     data class MasterPasswordInput(val kdf: Int, val iterations: Int) : PairingStep
-    data class SendingToWatch(val foundTotpCount: Int) : PairingStep
-    data class Completed(val syncedCount: Int) : PairingStep
+    data object SendingToWatch : PairingStep
+    data object Completed : PairingStep
 }
 
 data class PairingUiState(
@@ -278,7 +278,6 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
                     masterKey.fill(0)
                     val userKey = BitwardenCrypto.decryptUserKey(token.protectedKey!!, stretched)
                     stretched.wipe()
-                    val accounts = client.syncTotpAccounts(serverUrl, token.accessToken, userKey)
                     val payload = PairingPayload(
                         serverUrl = serverUrl,
                         email = email,
@@ -288,16 +287,16 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
                         clientId = pendingSso?.clientId ?: WearPaths.DEFAULT_SSO_CLIENT_ID,
                     )
                     userKey.wipe()
-                    payload to accounts.size
+                    payload
                 }
             }
             // Clear plaintext master password from UI state immediately regardless of outcome
             _uiState.update { it.copy(masterPassword = "") }
 
             result.fold(
-                onSuccess = { (payload, count) ->
+                onSuccess = { payload ->
                     lastPairingPayload = payload
-                    sendPayloadToWatch(payload, count)
+                    sendPayloadToWatch(payload)
                 },
                 onFailure = { err ->
                     _uiState.update {
@@ -314,17 +313,16 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
 
     fun retrySendToWatch() {
         val payload = lastPairingPayload ?: return
-        val count = (_uiState.value.step as? PairingStep.SendingToWatch)?.foundTotpCount ?: 0
-        viewModelScope.launch { sendPayloadToWatch(payload, count) }
+        viewModelScope.launch { sendPayloadToWatch(payload) }
     }
 
-    private suspend fun sendPayloadToWatch(payload: PairingPayload, foundCount: Int) {
+    private suspend fun sendPayloadToWatch(payload: PairingPayload) {
         _uiState.update {
             it.copy(
-                step = PairingStep.SendingToWatch(foundCount),
+                step = PairingStep.SendingToWatch,
                 isBusy = true,
                 errorMessage = null,
-                statusMessage = "验证通过（发现 $foundCount 个 TOTP）！正在通过蓝牙发送给手表...",
+                statusMessage = "主密码验证通过！正在通过蓝牙发送登录凭证给手表...",
             )
         }
         val nodes = runCatching { nodeClient.connectedNodes.await() }.getOrDefault(emptyList())
@@ -357,12 +355,12 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
-        val ack = withTimeoutOrNull(20_000L) { ackDeferred.await() }
+        val ack = withTimeoutOrNull(15_000L) { ackDeferred.await() }
         when {
             ack == null -> _uiState.update {
                 it.copy(
                     isBusy = false,
-                    errorMessage = "已发送到手表，但等待手表确认超时。请打开手表上的「VW TOTP」App 查看是否已同步，或点「重试发送」。",
+                    errorMessage = "已发送到手表，但等待手表确认超时。请打开手表上的「BitwardenWatch」查看是否已配对，或点「重试发送」。",
                 )
             }
             ack.success -> {
@@ -370,7 +368,7 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
                 _uiState.update {
                     it.copy(
                         isBusy = false,
-                        step = PairingStep.Completed(ack.syncedCount),
+                        step = PairingStep.Completed,
                         statusMessage = null,
                         errorMessage = null,
                     )
@@ -379,7 +377,7 @@ class PairingViewModel(application: Application) : AndroidViewModel(application)
             else -> _uiState.update {
                 it.copy(
                     isBusy = false,
-                    errorMessage = "手表端保存或同步失败：${ack.errorMessage ?: "未知错误"}",
+                    errorMessage = "手表端保存凭证失败：${ack.errorMessage ?: "未知错误"}",
                 )
             }
         }

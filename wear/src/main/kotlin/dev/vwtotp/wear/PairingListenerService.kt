@@ -21,19 +21,17 @@ class PairingListenerService : WearableListenerService() {
         val raw = event.data.toString(Charsets.UTF_8)
 
         // Block onMessageReceived (already on a binder worker thread) so Play Services
-        // keeps the service alive until Keystore save, initial sync, and ack complete.
+        // keeps the service alive until Keystore save and ack complete.
+        // Vault sync happens independently on the watch (on app open, pull-to-refresh, or daily worker).
         runBlocking(Dispatchers.IO) {
             val ack = runCatching {
                 val payload = json.decodeFromString<PairingPayload>(raw)
                 val store = SecureVaultStore(applicationContext)
                 store.saveCredentials(payload)
                 VaultSyncRepository.scheduleDailySync(applicationContext)
-                when (val sync = VaultSyncRepository.syncNow(applicationContext)) {
-                    is SyncResult.Success -> PairingAck(success = true, syncedCount = sync.count)
-                    is SyncResult.Failure -> PairingAck(success = false, errorMessage = sync.message)
-                }
+                PairingAck(success = true)
             }.getOrElse { err ->
-                PairingAck(success = false, errorMessage = err.message ?: "解析配对数据失败")
+                PairingAck(success = false, errorMessage = err.message ?: "保存配对凭证失败")
             }
 
             runCatching {

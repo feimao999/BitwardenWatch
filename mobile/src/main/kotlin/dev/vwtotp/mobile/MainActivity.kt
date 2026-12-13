@@ -242,9 +242,9 @@ private fun PairingScreen(
                     }
                 }
 
-                is PairingStep.SendingToWatch -> {
+                PairingStep.SendingToWatch -> {
                     Text(
-                        text = "第 4 步：同步凭证到手表",
+                        text = "第 4 步：传送凭证到手表",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -258,7 +258,7 @@ private fun PairingScreen(
                     }
                 }
 
-                is PairingStep.Completed -> {
+                PairingStep.Completed -> {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
                         modifier = Modifier.fillMaxWidth(),
@@ -280,7 +280,7 @@ private fun PairingScreen(
                                 fontWeight = FontWeight.Bold,
                             )
                             Text(
-                                text = "手表已安全保存凭证并完成首次同步（共 ${step.syncedCount} 个 TOTP 条目）。\n\n以后手表将独立连接你的 Vaultwarden 同步，你可以直接关闭甚至卸载这个手机端配对工具。",
+                                text = "登录凭证已安全传送并保存到手表。\n\n请打开手表上的「BitwardenWatch」自动同步验证码（或下拉刷新）。以后手表将独立连接你的 Vaultwarden 同步，你可以直接关闭甚至卸载这个手机端配对工具。",
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             Spacer(Modifier.height(4.dp))

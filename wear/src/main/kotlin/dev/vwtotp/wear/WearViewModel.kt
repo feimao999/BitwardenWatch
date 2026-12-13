@@ -33,6 +33,9 @@ class WearViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var dailySyncScheduled = false
 
+    @Volatile
+    private var initialSyncTriggered = false
+
     init {
         reloadFromStoreAsync()
         viewModelScope.launch {
@@ -53,6 +56,9 @@ class WearViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 c to v
             }
+            if (creds == null) {
+                initialSyncTriggered = false
+            }
             val sorted = cache.sortedAccounts()
             _uiState.update { prev ->
                 val targetId = selectAccountId ?: prev.pendingOpenAccountId
@@ -66,6 +72,10 @@ class WearViewModel(application: Application) : AndroidViewModel(application) {
                     lastSyncEpochMs = cache.lastSyncEpochMs,
                     pendingOpenAccountId = validPending,
                 )
+            }
+            if (creds != null && cache.lastSyncEpochMs == 0L && sorted.isEmpty() && !initialSyncTriggered) {
+                initialSyncTriggered = true
+                syncNow()
             }
         }
     }
@@ -123,6 +133,7 @@ class WearViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 dailySyncScheduled = false
+                initialSyncTriggered = false
                 VaultSyncRepository.cancelDailySync(getApplication())
                 store.clearAll()
                 VaultSyncRepository.requestTileUpdate(getApplication())

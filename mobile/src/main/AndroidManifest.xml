@@ -15,7 +15,10 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:launchMode="singleTop">
+            android:icon="@mipmap/ic_launcher"
+            android:label="BitwardenWatch 配对"
+            android:launchMode="singleTop"
+            android:roundIcon="@mipmap/ic_launcher_round">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

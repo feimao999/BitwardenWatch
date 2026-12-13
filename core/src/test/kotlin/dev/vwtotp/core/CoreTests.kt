@@ -1,11 +1,20 @@
 package dev.vwtotp.core
 
+import com.sun.net.httpserver.HttpServer
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetSocketAddress
+import java.security.KeyPairGenerator
 import java.security.SecureRandom
+import java.security.spec.MGF1ParameterSpec
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.spec.OAEPParameterSpec
+import javax.crypto.spec.PSource
 
 class BitwardenCryptoTest {
     @Test
@@ -86,6 +95,25 @@ class TotpGeneratorTest {
         assertEquals(5, steamCode.code.length)
         assertTrue(steamCode.code.all { it in "23456789BCDFGHJKMNPQRTVWXY" })
     }
+
+    @Test
+    fun parsesLenientOtpauthWithSpacesUnicodeAndFormatting() {
+        val nintendo = TotpGenerator.parse(
+            "otpauth://totp/Nintendo Account:richard@example.com?secret=JBSW Y3DP-EHPK=3PXP&issuer=Nintendo Account&digits=6&period=30",
+        )
+        assertEquals(TotpAlgorithm.SHA1, nintendo.algorithm)
+        assertEquals("282760", TotpGenerator.generate(nintendo, 0L).code)
+
+        val unicodeAndHyphenAlg = TotpGenerator.parse(
+            "otpauth://totp/亚马逊 (日本) 100%:alice?secret=jbswy3dpehpk3pxp&algorithm=SHA-256&digits=8&period=60",
+        )
+        assertEquals(TotpAlgorithm.SHA256, unicodeAndHyphenAlg.algorithm)
+        assertEquals(8, unicodeAndHyphenAlg.digits)
+        assertEquals(60, unicodeAndHyphenAlg.periodSeconds)
+
+        val multiline = TotpGenerator.parse("  JBSW\tY3DP\nEHPK-3PXP==  ")
+        assertEquals("282760", TotpGenerator.generate(multiline, 0L).code)
+    }
 }
 
 class VaultwardenSyncParsingTest {
@@ -154,6 +182,114 @@ class VaultwardenSyncParsingTest {
 
         val appOnly = accounts.first { it.id == "c5-androidapp-uri" }
         assertNull(appOnly.iconUrl)
+    }
+
+    @Test
+    fun decryptsPerCipherKeyAndOrganizationKeyItems() {
+        val userKey = SymmetricKey(ByteArray(32) { (it + 1).toByte() }, ByteArray(32) { (it + 2).toByte() })
+        val personalCipherKey = SymmetricKey(ByteArray(32) { (it + 10).toByte() }, ByteArray(32) { (it + 20).toByte() })
+        val orgKey = SymmetricKey(ByteArray(32) { (it + 30).toByte() }, ByteArray(32) { (it + 40).toByte() })
+        val orgCipherKey = SymmetricKey(ByteArray(32) { (it + 50).toByte() }, ByteArray(32) { (it + 60).toByte() })
+
+        // Generate RSA-2048 keypair to test Bitwarden org key wrapping (EncString type 4: RSA-OAEP-SHA1)
+        val kp = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        val encPrivateKey = BitwardenCrypto.encryptBytes(kp.private.encoded, userKey)
+        val rsaCipher = Cipher.getInstance("RSA/ECB/OAEPPadding").apply {
+            init(
+                Cipher.ENCRYPT_MODE,
+                kp.public,
+                OAEPParameterSpec("SHA-1", "MGF1", MGF1ParameterSpec.SHA1, PSource.PSpecified.DEFAULT),
+            )
+        }
+        val encOrgKey = "4." + Base64.getEncoder().encodeToString(rsaCipher.doFinal(orgKey.toCombinedBytes()))
+
+        val encPersonalCipherKey = BitwardenCrypto.encryptBytes(personalCipherKey.toCombinedBytes(), userKey)
+        val encOrgCipherKey = BitwardenCrypto.encryptBytes(orgCipherKey.toCombinedBytes(), orgKey)
+
+        val syncJson = """
+        {
+          "profile": {
+            "privateKey": "$encPrivateKey",
+            "organizations": [
+              {"id": "org-1", "key": "$encOrgKey"}
+            ]
+          },
+          "ciphers": [
+            {
+              "id": "c-per-cipher",
+              "organizationId": null,
+              "key": "$encPersonalCipherKey",
+              "name": "${BitwardenCrypto.encryptString("amazon.co.jp", personalCipherKey)}",
+              "login": {
+                "username": "${BitwardenCrypto.encryptString("alice@example.com", personalCipherKey)}",
+                "totp": "${BitwardenCrypto.encryptString("otpauth://totp/Nintendo Account:alice?secret=JBSWY3DPEHPK3PXP", personalCipherKey)}",
+                "uris": [{"uri": "${BitwardenCrypto.encryptString("https://www.amazon.co.jp", personalCipherKey)}"}]
+              }
+            },
+            {
+              "id": "c-org-legacy",
+              "organizationId": "org-1",
+              "name": "${BitwardenCrypto.encryptString("SharedTeam", orgKey)}",
+              "login": {
+                "username": "${BitwardenCrypto.encryptString("team@example.com", orgKey)}",
+                "totp": "${BitwardenCrypto.encryptString("JBSWY3DPEHPK3PXP", orgKey)}"
+              }
+            },
+            {
+              "id": "c-org-per-cipher",
+              "organizationId": "org-1",
+              "key": "$encOrgCipherKey",
+              "name": "${BitwardenCrypto.encryptString("SharedModern", orgCipherKey)}",
+              "login": {
+                "username": "${BitwardenCrypto.encryptString("ops@example.com", orgCipherKey)}",
+                "totp": "${BitwardenCrypto.encryptString("JBSWY3DPEHPK3PXP", orgCipherKey)}"
+              }
+            }
+          ]
+        }
+        """.trimIndent()
+
+        val client = VaultwardenClient()
+        val accounts = client.parseSyncJson("https://vault.example.com", syncJson, userKey)
+        assertEquals(3, accounts.size)
+
+        val amazon = accounts.first { it.id == "c-per-cipher" }
+        assertEquals("amazon.co.jp", amazon.name)
+        assertEquals("alice@example.com", amazon.username)
+        assertEquals("https://vault.example.com/icons/www.amazon.co.jp/icon.png", amazon.iconUrl)
+
+        val sharedLegacy = accounts.first { it.id == "c-org-legacy" }
+        assertEquals("SharedTeam", sharedLegacy.name)
+
+        val sharedModern = accounts.first { it.id == "c-org-per-cipher" }
+        assertEquals("SharedModern", sharedModern.name)
+    }
+
+    @Test
+    fun fetchesAndNormalizesRevisionDate() = runBlocking {
+        var status = 200
+        var body = "1765500000123"
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/api/accounts/revision-date") { ex ->
+            val bytes = body.toByteArray(Charsets.UTF_8)
+            ex.sendResponseHeaders(status, bytes.size.toLong())
+            ex.responseBody.use { it.write(bytes) }
+        }
+        server.start()
+        try {
+            val base = "http://127.0.0.1:${server.address.port}"
+            val client = VaultwardenClient()
+            assertEquals("1765500000123", client.fetchRevisionDate(base, "tok"))
+
+            body = "\"1765500099999\""
+            assertEquals("1765500099999", client.fetchRevisionDate(base, "tok"))
+
+            status = 404
+            body = "Not Found"
+            assertNull(client.fetchRevisionDate(base, "tok"))
+        } finally {
+            server.stop(0)
+        }
     }
 
     @Test

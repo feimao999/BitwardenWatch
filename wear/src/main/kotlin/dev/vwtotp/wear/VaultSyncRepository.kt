@@ -23,7 +23,7 @@ object VaultSyncRepository {
     private const val DAILY_SYNC_WORK_NAME = "vw_totp_daily_sync"
     private val client = VaultwardenClient()
 
-    suspend fun syncNow(context: Context): SyncResult {
+    suspend fun syncNow(context: Context, forceFullSync: Boolean = true): SyncResult {
         val store = SecureVaultStore(context)
         val creds = store.loadCredentials() ?: return SyncResult.Failure("尚未配对账号")
 
@@ -45,6 +45,20 @@ object VaultSyncRepository {
             store.saveCredentials(creds.copy(refreshToken = token.refreshToken!!))
         }
 
+        val prev = store.loadCache()
+        // Query lightweight revision-date before /api/sync so background sync skips unchanged vaults
+        val remoteRevision = runCatching {
+            client.fetchRevisionDate(creds.serverUrl, token.accessToken)
+        }.getOrNull()
+        if (!forceFullSync &&
+            remoteRevision != null &&
+            remoteRevision == prev.lastRevisionDate &&
+            prev.accounts.isNotEmpty()
+        ) {
+            store.saveCache(prev.copy(lastSyncEpochMs = System.currentTimeMillis()))
+            return SyncResult.Success(prev.accounts.size)
+        }
+
         val userKey = runCatching { SymmetricKey.fromBase64(creds.userKeyBase64) }.getOrElse {
             return SyncResult.Failure("本地密钥损坏，请重新配对")
         }
@@ -54,13 +68,13 @@ object VaultSyncRepository {
                 accessToken = token.accessToken,
                 userKey = userKey,
             )
-            val prev = store.loadCache()
             val validIds = accounts.map { it.id }.toSet()
             store.saveCache(
                 VaultCache(
                     accounts = accounts,
                     pinnedIds = prev.pinnedIds.intersect(validIds),
                     lastSyncEpochMs = System.currentTimeMillis(),
+                    lastRevisionDate = remoteRevision,
                 ),
             )
             requestTileUpdate(context)
@@ -106,7 +120,7 @@ class DailySyncWorker(
     override suspend fun doWork(): Result {
         val store = SecureVaultStore(applicationContext)
         if (store.loadCredentials() == null) return Result.success()
-        return when (VaultSyncRepository.syncNow(applicationContext)) {
+        return when (VaultSyncRepository.syncNow(applicationContext, forceFullSync = false)) {
             is SyncResult.Success -> Result.success()
             is SyncResult.Failure -> Result.retry()
         }

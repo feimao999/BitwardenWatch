@@ -23,6 +23,7 @@ data class VaultCache(
     val accounts: List<TotpAccount> = emptyList(),
     val pinnedIds: Set<String> = emptySet(),
     val lastSyncEpochMs: Long = 0L,
+    val lastRevisionDate: String? = null,
 ) {
     fun sortedAccounts(): List<TotpAccount> = accounts.sortedWith(
         compareByDescending<TotpAccount> { it.id in pinnedIds }

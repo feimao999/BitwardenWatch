@@ -1,6 +1,5 @@
 package dev.vwtotp.core
 
-import java.net.URI
 import java.net.URLDecoder
 import java.nio.ByteBuffer
 import javax.crypto.Mac
@@ -68,19 +67,23 @@ object TotpGenerator {
         }
 
         if (trimmed.startsWith("otpauth://", ignoreCase = true)) {
-            val uri = URI(trimmed)
-            val params = parseQuery(uri.rawQuery.orEmpty())
+            // Parse query leniently without java.net.URI so unescaped spaces, brackets, or
+            // Unicode in labels/issuers (e.g. "Nintendo Account:user") never fail parsing.
+            val queryIdx = trimmed.indexOf('?')
+            val rawQuery = if (queryIdx >= 0) trimmed.substring(queryIdx + 1).substringBefore('#') else ""
+            val params = parseQuery(rawQuery)
             val secret = params["secret"]?.takeIf { it.isNotBlank() }
                 ?: throw IllegalArgumentException("otpauth URI missing secret parameter")
-            val isSteam = params["encoder"]?.equals("steam", ignoreCase = true) == true
+            val isSteam = params["encoder"]?.trim()?.equals("steam", ignoreCase = true) == true
+            val normalizedAlg = params["algorithm"]?.trim()?.uppercase()?.replace("-", "")
             val algorithm = when {
                 isSteam -> TotpAlgorithm.STEAM
-                params["algorithm"]?.equals("SHA256", ignoreCase = true) == true -> TotpAlgorithm.SHA256
-                params["algorithm"]?.equals("SHA512", ignoreCase = true) == true -> TotpAlgorithm.SHA512
+                normalizedAlg == "SHA256" -> TotpAlgorithm.SHA256
+                normalizedAlg == "SHA512" -> TotpAlgorithm.SHA512
                 else -> TotpAlgorithm.SHA1
             }
-            val digits = if (isSteam) 5 else (params["digits"]?.toIntOrNull()?.coerceIn(4, 10) ?: 6)
-            val period = params["period"]?.toIntOrNull()?.coerceAtLeast(1) ?: 30
+            val digits = if (isSteam) 5 else (params["digits"]?.trim()?.toIntOrNull()?.coerceIn(4, 10) ?: 6)
+            val period = params["period"]?.trim()?.toIntOrNull()?.coerceAtLeast(1) ?: 30
             return TotpSpec(
                 secretBytes = decodeBase32(secret),
                 algorithm = algorithm,
@@ -125,10 +128,13 @@ object TotpGenerator {
     }
 
     fun decodeBase32(input: String): ByteArray {
-        val cleaned = input.uppercase()
-            .replace(" ", "")
-            .replace("-", "")
-            .trimEnd('=')
+        val cleaned = buildString(input.length) {
+            for (ch in input) {
+                if (!ch.isWhitespace() && ch != '-' && ch != '=') {
+                    append(ch.uppercaseChar())
+                }
+            }
+        }
         require(cleaned.isNotEmpty()) { "Empty Base32 secret" }
 
         val out = ByteArray((cleaned.length * 5) / 8)
@@ -149,6 +155,7 @@ object TotpGenerator {
                 out[outIndex++] = ((buffer ushr bitsLeft) and 0xFF).toByte()
             }
         }
+        require(outIndex > 0) { "Base32 secret too short" }
         return if (outIndex == out.size) out else out.copyOf(outIndex)
     }
 
@@ -158,8 +165,14 @@ object TotpGenerator {
         for (pair in rawQuery.split('&')) {
             val idx = pair.indexOf('=')
             if (idx > 0) {
-                val key = URLDecoder.decode(pair.substring(0, idx), Charsets.UTF_8.name()).lowercase()
-                val value = URLDecoder.decode(pair.substring(idx + 1), Charsets.UTF_8.name())
+                val rawKey = pair.substring(0, idx)
+                val rawVal = pair.substring(idx + 1)
+                val key = runCatching { URLDecoder.decode(rawKey, Charsets.UTF_8.name()) }
+                    .getOrDefault(rawKey)
+                    .trim()
+                    .lowercase()
+                val value = runCatching { URLDecoder.decode(rawVal, Charsets.UTF_8.name()) }
+                    .getOrDefault(rawVal)
                 result[key] = value
             }
         }

@@ -47,7 +47,20 @@ sealed interface TokenResult {
 
 @Serializable
 private data class SyncResponseDto(
+    val profile: ProfileDto? = null,
     val ciphers: List<CipherDto> = emptyList(),
+)
+
+@Serializable
+private data class ProfileDto(
+    val privateKey: String? = null,
+    val organizations: List<OrganizationDto> = emptyList(),
+)
+
+@Serializable
+private data class OrganizationDto(
+    val id: String,
+    val key: String? = null,
 )
 
 @Serializable
@@ -55,6 +68,7 @@ private data class CipherDto(
     val id: String,
     val organizationId: String? = null,
     val type: Int = 1,
+    val key: String? = null,
     val name: String? = null,
     val favorite: Boolean = false,
     val deletedDate: String? = null,
@@ -196,6 +210,25 @@ class VaultwardenClient(
         executeTokenRequest(request)
     }
 
+    /** Lightweight check for vault changes (returns server revision timestamp, or null if unavailable). */
+    suspend fun fetchRevisionDate(
+        serverUrl: String,
+        accessToken: String,
+    ): String? = withContext(Dispatchers.IO) {
+        val base = normalizeServerUrl(serverUrl)
+        val request = Request.Builder()
+            .url("$base/api/accounts/revision-date")
+            .applyBitwardenHeaders()
+            .header("Authorization", "Bearer $accessToken")
+            .get()
+            .build()
+
+        httpClient.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) return@withContext null
+            resp.body?.string()?.trim()?.trim('"')?.takeIf { it.isNotBlank() && it != "null" }
+        }
+    }
+
     suspend fun syncTotpAccounts(
         serverUrl: String,
         accessToken: String,
@@ -218,42 +251,88 @@ class VaultwardenClient(
         }
     }
 
-    /** Parses Vaultwarden /api/sync JSON and extracts ONLY personal active TOTP items. */
+    /**
+     * Parses Vaultwarden /api/sync JSON and extracts all active TOTP items, supporting:
+     * - Legacy personal ciphers (encrypted directly with userKey)
+     * - Modern per-cipher key encryption (`cipher.key`)
+     * - Organization/shared ciphers (via `profile.privateKey` + `profile.organizations[].key`)
+     */
     fun parseSyncJson(serverUrl: String, syncJson: String, userKey: SymmetricKey): List<TotpAccount> {
         val base = normalizeServerUrl(serverUrl)
         val sync = json.decodeFromString<SyncResponseDto>(syncJson)
+        val orgKeys = decryptOrgKeys(sync.profile, userKey)
         val accounts = mutableListOf<TotpAccount>()
 
-        for (cipher in sync.ciphers) {
-            if (cipher.organizationId != null) continue
-            if (cipher.deletedDate != null) continue
-            val encTotp = cipher.login?.totp?.takeIf { it.isNotBlank() } ?: continue
+        try {
+            for (cipher in sync.ciphers) {
+                if (cipher.deletedDate != null) continue
+                val encTotp = cipher.login?.totp?.takeIf { it.isNotBlank() } ?: continue
 
-            val totpRaw = runCatching { BitwardenCrypto.decryptString(encTotp, userKey).trim() }
-                .getOrNull() ?: continue
-            // Skip malformed TOTP entries instead of failing the entire vault sync
-            if (runCatching { TotpGenerator.parse(totpRaw) }.isFailure) continue
+                val baseKey = if (cipher.organizationId == null) {
+                    userKey
+                } else {
+                    orgKeys[cipher.organizationId] ?: continue
+                }
 
-            val name = cipher.name?.let {
-                runCatching { BitwardenCrypto.decryptString(it, userKey) }.getOrNull()
-            }?.takeIf { it.isNotBlank() } ?: "Unnamed"
+                val perCipherKey = cipher.key?.takeIf { it.isNotBlank() }?.let { encKey ->
+                    runCatching { BitwardenCrypto.decryptSymmetricKey(encKey, baseKey) }.getOrNull()
+                        ?: continue
+                }
+                val itemKey = perCipherKey ?: baseKey
 
-            val username = cipher.login.username?.let {
-                runCatching { BitwardenCrypto.decryptString(it, userKey) }.getOrNull()
-            }.orEmpty()
+                try {
+                    val totpRaw = runCatching { BitwardenCrypto.decryptString(encTotp, itemKey).trim() }
+                        .getOrNull() ?: continue
+                    // Skip malformed TOTP entries instead of failing the entire vault sync
+                    if (runCatching { TotpGenerator.parse(totpRaw) }.isFailure) continue
 
-            val iconUrl = extractIconUrl(base, cipher.login.uris, userKey)
+                    val name = cipher.name?.let {
+                        runCatching { BitwardenCrypto.decryptString(it, itemKey) }.getOrNull()
+                    }?.takeIf { it.isNotBlank() } ?: "Unnamed"
 
-            accounts += TotpAccount(
-                id = cipher.id,
-                name = name,
-                username = username,
-                totpRaw = totpRaw,
-                favorite = cipher.favorite,
-                iconUrl = iconUrl,
-            )
+                    val username = cipher.login.username?.let {
+                        runCatching { BitwardenCrypto.decryptString(it, itemKey) }.getOrNull()
+                    }.orEmpty()
+
+                    val iconUrl = extractIconUrl(base, cipher.login.uris, itemKey)
+
+                    accounts += TotpAccount(
+                        id = cipher.id,
+                        name = name,
+                        username = username,
+                        totpRaw = totpRaw,
+                        favorite = cipher.favorite,
+                        iconUrl = iconUrl,
+                    )
+                } finally {
+                    perCipherKey?.wipe()
+                }
+            }
+        } finally {
+            orgKeys.values.forEach { it.wipe() }
         }
         return accounts
+    }
+
+    private fun decryptOrgKeys(profile: ProfileDto?, userKey: SymmetricKey): Map<String, SymmetricKey> {
+        val encPrivateKey = profile?.privateKey?.takeIf { it.isNotBlank() } ?: return emptyMap()
+        val orgs = profile.organizations
+        if (orgs.isEmpty()) return emptyMap()
+
+        val privateKeyDer = runCatching { BitwardenCrypto.decryptBytes(encPrivateKey, userKey) }
+            .getOrNull() ?: return emptyMap()
+        val result = mutableMapOf<String, SymmetricKey>()
+        try {
+            for (org in orgs) {
+                val encOrgKey = org.key?.takeIf { it.isNotBlank() } ?: continue
+                runCatching { BitwardenCrypto.decryptRsaSymmetricKey(encOrgKey, privateKeyDer) }
+                    .getOrNull()
+                    ?.let { result[org.id] = it }
+            }
+        } finally {
+            privateKeyDer.fill(0)
+        }
+        return result
     }
 
     private fun extractIconUrl(baseServerUrl: String, uris: List<LoginUriDto>?, userKey: SymmetricKey): String? {

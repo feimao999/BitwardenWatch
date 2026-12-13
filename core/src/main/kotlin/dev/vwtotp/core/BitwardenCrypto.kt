@@ -1,13 +1,18 @@
 package dev.vwtotp.core
 
+import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.spec.MGF1ParameterSpec
+import java.security.spec.PKCS8EncodedKeySpec
 import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.OAEPParameterSpec
 import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.PSource
 import javax.crypto.spec.SecretKeySpec
 
 class BitwardenDecryptionException(message: String, cause: Throwable? = null) : Exception(message, cause)
@@ -71,13 +76,45 @@ object BitwardenCrypto {
         return SymmetricKey(enc, mac)
     }
 
-    fun decryptUserKey(protectedKey: String, stretchedMasterKey: SymmetricKey): SymmetricKey {
-        val raw = decryptBytes(protectedKey, stretchedMasterKey)
-        return when (raw.size) {
-            64 -> SymmetricKey.fromCombinedBytes(raw)
-            32 -> SymmetricKey(raw, ByteArray(32))
-            else -> throw BitwardenDecryptionException("Unexpected decrypted user key length: ${raw.size}")
+    fun decryptUserKey(protectedKey: String, stretchedMasterKey: SymmetricKey): SymmetricKey =
+        decryptSymmetricKey(protectedKey, stretchedMasterKey)
+
+    /** Decrypts a Bitwarden symmetric key (user key or per-cipher key) wrapped in an EncString. */
+    fun decryptSymmetricKey(encKeyString: String, wrappingKey: SymmetricKey): SymmetricKey {
+        val raw = decryptBytes(encKeyString, wrappingKey)
+        return symmetricKeyFromDecryptedBytes(raw)
+    }
+
+    /** Decrypts a Bitwarden RSA-OAEP EncString (types 3/4/5/6, used for organization keys). */
+    fun decryptRsaSymmetricKey(encString: String, privateKeyPkcs8: ByteArray): SymmetricKey {
+        val dotIndex = encString.indexOf('.')
+        if (dotIndex <= 0) throw BitwardenDecryptionException("Invalid RSA EncString format")
+        val type = encString.substring(0, dotIndex).toIntOrNull()
+            ?: throw BitwardenDecryptionException("Invalid RSA EncString type")
+        val cipherPart = encString.substring(dotIndex + 1).substringBefore('|')
+        val ciphertext = Base64.getDecoder().decode(cipherPart)
+
+        val oaepSpec = when (type) {
+            3, 5 -> OAEPParameterSpec("SHA-256", "MGF1", MGF1ParameterSpec.SHA256, PSource.PSpecified.DEFAULT)
+            4, 6 -> OAEPParameterSpec("SHA-1", "MGF1", MGF1ParameterSpec.SHA1, PSource.PSpecified.DEFAULT)
+            else -> throw BitwardenDecryptionException("Unsupported RSA EncString type: $type")
         }
+
+        val raw = try {
+            val privateKey = KeyFactory.getInstance("RSA").generatePrivate(PKCS8EncodedKeySpec(privateKeyPkcs8))
+            val cipher = Cipher.getInstance("RSA/ECB/OAEPPadding")
+            cipher.init(Cipher.DECRYPT_MODE, privateKey, oaepSpec)
+            cipher.doFinal(ciphertext)
+        } catch (e: Exception) {
+            throw BitwardenDecryptionException("RSA-OAEP decryption failed", e)
+        }
+        return symmetricKeyFromDecryptedBytes(raw)
+    }
+
+    private fun symmetricKeyFromDecryptedBytes(raw: ByteArray): SymmetricKey = when (raw.size) {
+        64 -> SymmetricKey.fromCombinedBytes(raw)
+        32 -> SymmetricKey(raw, ByteArray(32))
+        else -> throw BitwardenDecryptionException("Unexpected decrypted symmetric key length: ${raw.size}")
     }
 
     fun decryptString(encString: String, key: SymmetricKey): String =

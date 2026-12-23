@@ -80,4 +80,4 @@
 
 ## License
 
-MIT License
+本项目采用 [AGPL-3.0](LICENSE) 协议开源。
